@@ -1,6 +1,6 @@
 // Offline básico. Ao alterar qualquer arquivo do app, aumente a versão.
-const CACHE = 'meu2027-v2';
-const FILES = ['./','index.html','styles.css','core.js','finance.js','pages.js','planning.js','calendar.js','life.js','app.js','manifest.webmanifest','supabase.sql','icon-180.png','icon-192.png','icon-512.png'];
+const CACHE = 'meu2027-v3';
+const FILES = ['./','index.html','styles.css','core.js','finance.js','pages.js','planning.js','calendar.js','life.js','memories.js','insights.js','app.js','manifest.webmanifest','supabase.sql','icon-180.png','icon-192.png','icon-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, {cache:'reload'})))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()

@@ -16,8 +16,9 @@ const NAV = [['inicio','Início'],['metas','Metas'],['anual','Plano anual'],['me
   ['financeiro','Financeiro'],['roda','Roda da Vida'],['habitos','Hábitos'],['diario','Diário'],['bucket','Bucket List'],['conquistas','Conquistas'],
   ['aniversarios','Aniversários'],['retrospectiva','Retrospectiva 2027'],['assistente','Minha Assistente'],['configuracoes','Configurações']];
 const PAGES = {inicio:dashboardPage, financeiro:financePage, tarefas:tasksPage, assistente:assistantPage, metas:goalsPage, anual:annualPage, mensal:monthlyPage,
-  calendario:calendarPage, habitos:habitsPage, aniversarios:birthdayPage, configuracoes:settingsPage};
-const route = () => { const r = location.hash.slice(1); return PAGES[r] || Object.hasOwn(SOON, r) ? r : 'inicio'; };
+  calendario:calendarPage, vision:visionPage, diario:diaryPage, bucket:bucketPage, conquistas:achievementsPage,
+  roda:wheelPage, retrospectiva:retroPage, habitos:habitsPage, aniversarios:birthdayPage, configuracoes:settingsPage};
+const route = () => { const r = location.hash.slice(1); return PAGES[r] ? r : 'inicio'; };
 
 function render() {
   const r = route(), y = scrollY;
@@ -28,7 +29,7 @@ function render() {
   $('#bottombar').innerHTML = item('inicio','Início') + item('financeiro','Financeiro') +
     `<button class="plus" data-act="quickAdd" aria-label="Adicionar">${icon('plus')}</button>` + item('assistente','Assistente') +
     `<button data-act="drawer">${icon('menu')}Menu</button>`;
-  $('#view').innerHTML = (PAGES[r] || (() => soonPage(r)))();
+  $('#view').innerHTML = PAGES[r]();
   scrollTo(0, y);
 }
 
@@ -37,11 +38,13 @@ function field(f) {
   const v = f.v ?? '', req = f.req ? 'required' : '';
   if (f.t === 'checkbox') return `<label class="row f"><input type="checkbox" name="${f.n}" ${v ? 'checked' : ''}> ${f.l}</label>`;
   if (f.t === 'checks') return `<fieldset class="checks"><legend>${esc(f.l)}</legend>${f.opts.map(([o,l]) => `<label><input type="checkbox" name="${f.n}" value="${esc(o)}" ${(f.v || []).includes(o) ? 'checked' : ''}> ${esc(l)}</label>`).join('')}</fieldset>`;
+  if (f.t === 'photo') return `<label class="f">${esc(f.l)}<input type="file" accept="image/*" name="${f.n}"></label>${photoSrc(f.v) ? `<img class="photo thumb" src="${esc(photoSrc(f.v))}" alt="Imagem atual"><label class="row f"><input type="checkbox" name="${f.n}_remove"> Remover imagem atual</label>` : ''}`;
+  if (f.t === 'range') return `<label class="f">${esc(f.l)}: <output>${esc(v)}</output><input type="range" min="0" max="10" step="1" name="${f.n}" value="${esc(v)}" oninput="this.previousElementSibling.value=this.value"></label>`;
   let input;
   if (f.t === 'select') input = `<select name="${f.n}">${f.opts.map(([o,l]) => `<option value="${esc(o)}" ${o === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   else if (f.t === 'textarea') input = `<textarea name="${f.n}" rows="4">${esc(v)}</textarea>`;
   else if (f.t === 'money') input = `<input name="${f.n}" inputmode="decimal" placeholder="0,00" value="${moneyInput(f.v)}" ${req}>`;
-  else input = `<input name="${f.n}" type="${f.t || 'text'}" value="${esc(v)}" ${req} maxlength="200">`;
+  else input = `<input name="${f.n}" type="${f.t || 'text'}" value="${esc(v)}" ${req} maxlength="200" ${f.list ? `list="dl_${f.n}"` : ''}>${f.list ? `<datalist id="dl_${f.n}">${f.list.map(x => `<option value="${esc(x)}">`).join('')}</datalist>` : ''}`;
   return `<label class="f">${esc(f.l)}${input}</label>`;
 }
 function openForm({title, fields, onSave, onDelete, onReady}) {
@@ -49,12 +52,24 @@ function openForm({title, fields, onSave, onDelete, onReady}) {
   d.innerHTML = `<form><h2>${esc(title)}</h2>${fields.map(field).join('')}<p class="neg small" id="formError"></p>
     <div class="row">${onDelete ? '<button type="button" class="btn danger" id="del">Excluir</button>' : ''}<span style="flex:1"></span>
     <button type="button" class="btn ghost" data-act="closeModal">Cancelar</button><button class="btn">Salvar</button></div></form>`;
-  const form = $('form', d);
+  d.className = '';
+  const form = $('form', d), images = {};
+  let loading = 0;
+  fields.filter(f => f.t === 'photo').forEach(f => form.elements[f.n].onchange = async e => {
+    const file = e.target.files[0];
+    delete images[f.n];
+    if (!file) return;
+    loading++;
+    try { images[f.n] = await resizeImage(file); } catch (err) { toast(err.message); e.target.value = ''; }
+    loading--;
+  });
   form.onsubmit = e => {
     e.preventDefault();
     const out = {};
+    if (loading) return $('#formError').textContent = 'Aguarde a foto carregar.';
     for (const f of fields) {
       const el = form.elements[f.n];
+      if (f.t === 'photo') { out[f.n] = {data:images[f.n] || '', remove:!!form.elements[f.n + '_remove']?.checked}; continue; }
       if (f.t === 'checks') { out[f.n] = [...form.querySelectorAll(`[name="${f.n}"]:checked`)].map(x => x.value); continue; }
       out[f.n] = f.t === 'checkbox' ? el.checked : f.t === 'money' ? parseMoney(el.value) : el.value.trim();
       if ((f.t === 'money' && Number.isNaN(out[f.n])) || (f.req && out[f.n] === '')) return $('#formError').textContent = 'Confira o campo: ' + f.l;
@@ -69,13 +84,14 @@ function openForm({title, fields, onSave, onDelete, onReady}) {
 }
 function openInfo(title, html) {
   const d = $('#modal');
+  d.className = '';
   d.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2>${html}<br><button type="button" class="btn ghost" data-act="closeModal">Fechar</button></form>`;
   if (!d.open) d.showModal();
 }
 
 /* ---------- ações ---------- */
 const ACTIONS = {
-  ...FinActions, ...PlanActions, ...CalActions, ...LifeActions,
+  ...FinActions, ...PlanActions, ...CalActions, ...LifeActions, ...MemoryActions, ...InsightActions,
   collapse: () => { document.body.classList.toggle('collapsed'); lsSet('meu2027.collapsed', document.body.classList.contains('collapsed')); return false; },
   drawer: () => { document.body.classList.add('drawer'); return false; },
   closeDrawer: () => { document.body.classList.remove('drawer'); return false; },
@@ -107,10 +123,10 @@ const ACTIONS = {
   async syncNow() { await Sync.run(); toast(Sync.error ? 'Falha: ' + Sync.error : 'Sincronizado'); },
   signOut: () => Sync.signOut(),
   exportJson: () => { download(`meu2027-backup-${today()}.json`, JSON.stringify(Store.backup(), null, 2), 'application/json'); return false; },
-  wipe: () => {
+  wipe: async () => {
     if (!confirm('Apagar os dados, chaves e login deste aparelho? A nuvem não é apagada. Exporte um backup antes.')) return false;
     Object.keys(localStorage).filter(k => k.startsWith('meu2027.')).forEach(k => localStorage.removeItem(k));
-    location.reload(); return false;
+    await Photos.clear(); location.reload(); return false;
   },
   async copySql() {
     try { await copyText(await (await fetch('supabase.sql')).text()); } catch { toast('Use o botão Baixar.'); }
@@ -149,7 +165,7 @@ document.addEventListener('click', async e => {
   if (!el) return;
   const act = el.dataset.act, modal = $('#modal');
   // fecha a janela de atalhos antes de abrir o formulário
-  if (modal.open && el.closest('dialog') && act !== 'closeModal' && act !== 'editMove') modal.close();
+  if (modal.open && el.closest('dialog') && !['closeModal','editMove','slide'].includes(act)) modal.close();
   const result = ACTIONS[act](el);
   if (result === false) return;
   if (result instanceof Promise) { if (await result === false) return; }
@@ -172,7 +188,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.state) {
-    const [name, key] = t.dataset.state.split('.'), target = {Plan, Cal, Hab, BDay}[name];
+    const [name, key] = t.dataset.state.split('.'), target = {Plan, Cal, Hab, BDay, Bk, Diary, Wheel}[name];
     // data ou mês apagado: mantém o valor anterior
     if (!['date','month'].includes(t.type) || t.value >= '2000') target[key] = t.value;
     else return;
@@ -192,12 +208,13 @@ addEventListener('hashchange', () => { document.body.classList.remove('drawer');
 addEventListener('online', () => Sync.run());
 document.addEventListener('visibilitychange', () => { if (!document.hidden) Sync.run(); });
 // outra aba salvou: recarrega para não sobrescrever
-addEventListener('storage', e => { if (e.key === 'meu2027.db') { Store.load(); render(); } });
+addEventListener('storage', async e => { if (e.key === 'meu2027.db') { Store.load(); await Photos.load(); render(); } });
 
 Store.load();
 if (lsGet('meu2027.collapsed', false)) document.body.classList.add('collapsed');
 render();
-Sync.run();
+// sincroniza só depois que as fotos foram abertas
+const ready = Photos.load().then(() => { render(); return Sync.run(); });
 setInterval(() => Sync.run(), 60000);
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

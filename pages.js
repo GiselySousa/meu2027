@@ -61,7 +61,14 @@ function dashboardPage() {
       ${card('Metas em andamento', 'metas', goals.length ? goals.slice(0,4).map(g => `<b>${esc(g.title)}</b><div class="bar"><i style="width:${Goals.progress(g)}%"></i></div><div class="small muted">${Goals.progress(g)}%</div>`).join('') : emptyState('Nenhuma meta ativa', 'Crie a primeira em Metas.'))}
       ${card('Hábitos do dia', 'habitos', habits.length ? habitList(habits, t) : emptyState('Sem hábitos hoje', 'Cadastre seus rituais em Hábitos.'))}
       ${card('Próximos aniversários', 'aniversarios', bdays.length ? rows(bdays.map(b => `<li>${avatar(b)}<span class="grow"><b>${esc(b.name)}</b><br><span class="small muted">${brDate(b.date)} · ${countdown(b.days)}</span></span></li>`)) : emptyState('Nenhuma data ainda', 'Cadastre quem você quer lembrar.'))}
+      ${momentCards(card, t, m)}
     </div>`;
+}
+function momentCards(card, t, m) {
+  const w = Store.get('wheel', m), entry = Store.all('journal').find(j => j.date === t), pins = Store.all('vision'), pin = pins[new Date().getDate() % (pins.length || 1)];
+  return card('Roda da Vida', 'roda', w ? `<div class="label">Média do mês</div><div class="big">${num1(wheelAvg(w))}</div>` : emptyState('Sem avaliação', 'Avalie este mês quando quiser.'))
+    + card('Diário de hoje', 'diario', entry ? `<p>Registro feito ♡ <span class="tag">${moodName(entry.mood)}</span></p>` : emptyState('Como foi o seu dia?', 'Escreva no seu diário.'))
+    + card('Inspiração do mural', 'vision', pin ? `${photoImg(pin.photoId, pin.title)}<p class="phrase">${esc(pin.text || pin.title)}</p>` : emptyState('Mural vazio', 'Adicione o que te inspira.'));
 }
 function tasksPage() {
   const list = sortedTasks();
@@ -86,6 +93,7 @@ const ANALYSES = {
   mes:['Analisar meu mês geral','Faça uma análise do mês considerando finanças, metas, hábitos, tarefas e compromissos.'],
   gastos:['Identificar meus maiores gastos','Liste os maiores gastos, em valor e percentual, e onde é realista economizar.'],
   rotina:['Sugerir melhorias de rotina','Com base apenas nos hábitos, tarefas e compromissos registrados, sugira melhorias de rotina. Se houver poucos dados, diga isso.'],
+  ano:['Analisar meu ano','Faça um balanço do ano do mês analisado: evolução, pontos fortes, o que merece cuidado e intenções para o próximo ciclo.'],
   proximo:['Preparar meu próximo mês','Monte um plano para o próximo mês: contas já previstas, tetos sugeridos e até cinco ações.']};
 const Assistant = {month:thisMonth(), withDesc:false, kind:'financeiro', answer:'', answerTitle:'', busy:false};
 
@@ -112,11 +120,27 @@ function buildReport(kind, m = Assistant.month, withDesc = Assistant.withDesc) {
     const ev = Store.all('events').filter(e => e.date.startsWith(m));
     add('COMPROMISSOS E LEMBRETES DO MÊS', ev.length ? [`- ${ev.length} registrados, ${ev.filter(e => e.done).length} concluídos`, ...(withDesc ? ev.slice(0,30).map(e => `- ${brDate(e.date)} ${e.title}`) : [])] : []);
   };
-  if (kind === 'financeiro' || kind === 'gastos') { finance(); if (kind === 'financeiro') { savings(); debts(); } }
+  const wellbeing = months => {
+    const w = wheelAll().filter(x => months(x.id));
+    add('RODA DA VIDA (0 a 10)', w.map(x => `- ${monthName(x.id)}: média ${num1(wheelAvg(x))}; ${AREAS.map(a => a + ' ' + x.scores[a]).join(', ')}${withDesc && x.reflection ? '; reflexão: ' + x.reflection : ''}`));
+    const j = Store.all('journal').filter(x => months(x.date.slice(0,7)));
+    add('DIÁRIO (somente contagens)', j.length ? [`- ${j.length} registros`, ...MOODS.map(([v,l]) => [l, j.filter(x => x.mood === v).length]).filter(x => x[1]).map(([l,n]) => `- humor "${l}": ${n}`)] : []);
+    const a = Store.all('achievements').filter(x => months(x.date.slice(0,7))), b = Store.all('bucket');
+    add('CONQUISTAS E BUCKET LIST', a.length || b.length ? [`- conquistas no período: ${a.length}`, `- experiências realizadas no período: ${b.filter(x => x.done && months(x.doneDate.slice(0,7))).length}; ainda por viver: ${b.filter(x => !x.done).length}`,
+      ...(withDesc ? [...a.map(x => '- conquista: ' + x.title), ...b.map(x => `- ${x.done ? 'vivida' : 'desejo'}: ${x.title}`)] : [])] : []);
+  };
+  if (kind === 'ano') {
+    const y = m.slice(0,4), d = retroData(y);
+    add('TOTAIS DO ANO', [`- recebido ${money(d.income)}; pago ${money(d.expense)}; guardado ${money(d.saved)}; metas concluídas ${d.goals.length}`]);
+    add('POR MÊS', d.months.filter(x => Fin.txs(x).length).map(x => { const s = Fin.summary(x); return `- ${monthName(x)}: receitas ${money(s.income)}; despesas ${money(s.expense)}`; }));
+    goals(); add('HÁBITOS NO ANO', d.habits.map((h,i) => `- ${withDesc ? h.name : 'Hábito ' + (i+1)}: ${h.pct}%, recorde ${h.best}`));
+    wellbeing(x => x.startsWith(y));
+  }
+  else if (kind === 'financeiro' || kind === 'gastos') { finance(); if (kind === 'financeiro') { savings(); debts(); } }
   else if (kind === 'metas') { goals(); tasks(); savings(); }
   else if (kind === 'rotina') { routine(); tasks(); }
   else {
-    finance(); goals(); savings(); debts(); tasks(); routine();
+    finance(); goals(); savings(); debts(); tasks(); routine(); wellbeing(x => x === m);
     if (kind === 'proximo') {
       const n = shiftMonth(m,1);
       add('JÁ PREVISTO PARA O PRÓXIMO MÊS', [
@@ -131,7 +155,9 @@ function buildReport(kind, m = Assistant.month, withDesc = Assistant.withDesc) {
 function hasData(kind, m) {
   const any = c => Store.all(c).length > 0, fin = Fin.txs(m).length > 0;
   const routine = any('tasks') || any('habits') || any('events');
-  return {financeiro:fin, gastos:Fin.txs(m).some(t => t.type === 'despesa'), metas:any('goals') || any('goalsSaving'), rotina:routine, mes:fin || routine || any('goals'), proximo:fin || routine || any('goals') || any('birthdays')}[kind];
+  return {financeiro:fin, gastos:Fin.txs(m).some(t => t.type === 'despesa'), metas:any('goals') || any('goalsSaving'), rotina:routine, mes:fin || routine || any('goals'), proximo:fin || routine || any('goals') || any('birthdays'),
+    ano:Store.all('transactions').length > 0 || routine || any('goals') || any('wheel') || any('journal') || any('achievements') || any('bucket')}[kind]
+    || ((kind === 'mes' || kind === 'proximo') && (any('wheel') || any('journal') || any('achievements') || any('bucket')));
 }
 function mdLite(text) {
   let html = '', list = false;
@@ -206,10 +232,3 @@ function settingsPage() {
       <button class="btn" style="margin-top:10px" data-act="copySql">Copiar script</button> <a class="btn ghost" style="margin-top:10px" href="supabase.sql" download>Baixar</a></div>
   </div>`;
 }
-
-const SOON = {
-  vision:['Vision Board','Mural de fotos, frases e inspirações.'], roda:['Roda da Vida','Notas mensais, gráfico radar e reflexões.'],
-  diario:['Diário','Humor, gratidão, aprendizados e fotos.'], bucket:['Bucket List','Experiências para viver em 2027.'],
-  conquistas:['Conquistas','Galeria das suas vitórias.'], retrospectiva:['Retrospectiva 2027','A história do seu ano reunida.']};
-const soonPage = k => `<div class="head"><div><h1>${SOON[k][0]}</h1><p class="sub">${SOON[k][1]}</p></div></div>
-  <div class="card">${emptyState('Este cantinho ainda está sendo preparado', 'Será construído na próxima etapa, quando você pedir.')}</div>`;

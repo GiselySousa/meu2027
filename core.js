@@ -36,7 +36,8 @@ function toast(msg) {
 }
 
 const COLLECTIONS = ['prefs','tasks','categories','limits','transactions','goalsSaving','savingMoves','debts','closings',
-  'goals','events','habits','habitLogs','birthdays'];
+  'goals','events','habits','habitLogs','birthdays',
+  'photos','vision','journal','bucket','achievements','wheel'];
 const DEFAULT_CATS = [
   ['alimentacao','Alimentação','despesa'],['lazer','Lazer','despesa'],['autocuidado','Autocuidado','despesa'],
   ['contas','Contas','despesa'],['transporte','Transporte','despesa'],['moradia','Moradia','despesa'],
@@ -45,21 +46,24 @@ const DEFAULT_CATS = [
 const Store = {
   db: {}, dirty: {},
   load() {
+    const photos = this.db.photos;
     this.db = lsGet('meu2027.db', {});
+    this.db.photos = photos || {};
     this.dirty = lsGet('meu2027.dirty', {});
     COLLECTIONS.forEach(c => this.db[c] ||= {});
     // updatedAt 0: categoria padrão nunca sobrescreve uma edição feita em outro aparelho
     // versão nova dos dados: baixa tudo de novo, pois a versão anterior ignorava as coleções novas
-    if (lsGet('meu2027.schema', 1) < 2) { lsSet('meu2027.cursor', null); lsSet('meu2027.schema', 2); }
+    if (lsGet('meu2027.schema', 1) < 3) { lsSet('meu2027.cursor', null); lsSet('meu2027.schema', 3); }
     DEFAULT_CATS.forEach(([id, name, type]) => this.db.categories[id] ||= {id, name, type, updatedAt:0});
   },
-  persist() { lsSet('meu2027.db', this.db); lsSet('meu2027.dirty', this.dirty); },
+  persist() { lsSet('meu2027.db', {...this.db, photos:{}}); lsSet('meu2027.dirty', this.dirty); },
   all(c) { return Object.values(this.db[c]).filter(r => !r.deleted); },
   get(c, id) { const r = this.db[c][id]; return r && !r.deleted ? r : null; },
   write(c, rec) {
     const prev = this.db[c][rec.id];
     rec.updatedAt = Math.max(Date.now(), (prev?.updatedAt || 0) + 1);
     this.db[c][rec.id] = rec; this.dirty[c + '/' + rec.id] = 1;
+    if (c === 'photos') Photos.save(rec);
   },
   put(c, data) {
     const rec = {...this.db[c][data.id], ...data, id: data.id || uid(), deleted:false};
@@ -147,23 +151,25 @@ const Sync = {
       }
       // 1) baixa primeiro; vence a alteração mais recente
       let cursor = lsGet('meu2027.cursor', null), changed = false, newest = cursor;
+      const writes = []; // o marcador só avança depois que as fotos forem gravadas
       const since = cursor ? '&server_at=gte.' + encodeURIComponent(new Date(Date.parse(cursor) - 120000).toISOString()) : '';
-      for (let offset = 0;; offset += 500) {
-        const rows = await this.call(`/rest/v1/meu2027_records?select=collection,id,data,updated_at,server_at${since}&order=server_at.asc,collection.asc,id.asc&limit=500&offset=${offset}`, {token});
+      for (let offset = 0;; offset += 100) {
+        const rows = await this.call(`/rest/v1/meu2027_records?select=collection,id,data,updated_at,server_at${since}&order=server_at.asc,collection.asc,id.asc&limit=100&offset=${offset}`, {token});
         for (const row of rows) {
           if (!Store.db[row.collection]) continue;
           const local = Store.db[row.collection][row.id];
           if (!local || row.updated_at > local.updatedAt) {
-            Store.db[row.collection][row.id] = row.data; delete Store.dirty[row.collection + '/' + row.id]; changed = true;
+            Store.db[row.collection][row.id] = row.data; if (row.collection === 'photos') writes.push(Photos.tx('readwrite', st => st.put(row.data))); delete Store.dirty[row.collection + '/' + row.id]; changed = true;
           }
           newest = row.server_at;
         }
-        if (rows.length < 500) break;
+        if (rows.length < 100) break;
       }
+      await Promise.all(writes);
       // 2) envia o que mudou aqui
-      const keys = Object.keys(Store.dirty);
-      for (let i = 0; i < keys.length; i += 200) {
-        const sent = keys.slice(i, i + 200).map(k => { const [c, id] = k.split('/'); return {k, c, r:Store.db[c][id]}; });
+      const keys = Object.keys(Store.dirty).filter(k => { const [c, id] = k.split('/'); return Store.db[c]?.[id]; });
+      for (let i = 0; i < keys.length; i += 40) {
+        const sent = keys.slice(i, i + 40).map(k => { const [c, id] = k.split('/'); return {k, c, r:Store.db[c][id]}; });
         await this.call('/rest/v1/meu2027_records?on_conflict=user_id,collection,id', {method:'POST', token,
           headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
           body:sent.map(x => ({user_id:s.userId, collection:x.c, id:x.r.id, data:x.r, updated_at:x.r.updatedAt}))});
